@@ -13,6 +13,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var lastUpdatedAt = Date()
     @Published private(set) var launchAtLoginEnabled = false
     @Published private(set) var agentProgressOverlayEnabled = false
+    @Published private(set) var agentRouteUsageEnabled = false
+    @Published private(set) var agentRouteMenuBarUsageEnabled = true
+    @Published private(set) var agentRouteUsage = AgentRouteUsageState()
     @Published private(set) var alertChimeEnabled = false
     @Published private(set) var jumpSoundEnabled = true
     @Published private(set) var hotKeyConfiguration = HotKeyConfiguration.default
@@ -34,6 +37,7 @@ final class AppModel: ObservableObject {
     private var preferences: AppPreferences
     private let seenStore: SeenAlertStore
     private let progressOverlay = AgentProgressOverlay()
+    private let agentRouteUsageMonitor = AgentRouteUsageMonitor()
     private let focusEngine = FocusEngine()
     private let hotKeyMonitor = GlobalHotKeyMonitor(id: 1)
     private let voiceCarbonHotKeyMonitor = GlobalHotKeyMonitor(id: 2)
@@ -70,6 +74,8 @@ final class AppModel: ObservableObject {
         self.preferences = preferences
         self.seenLedger = (try? seenStore.load()) ?? SeenAlertLedger()
         self.agentProgressOverlayEnabled = preferences.agentProgressOverlayEnabled
+        self.agentRouteUsageEnabled = preferences.agentRouteUsageEnabled
+        self.agentRouteMenuBarUsageEnabled = preferences.agentRouteMenuBarUsageEnabled
         self.alertChimeEnabled = preferences.alertChimeEnabled
         self.jumpSoundEnabled = preferences.jumpSoundEnabled
         self.hotKeyConfiguration = preferences.hotKeyConfiguration
@@ -96,6 +102,9 @@ final class AppModel: ObservableObject {
             if let queuedAlert { self.markSeen(queuedAlert) }
             self.playJumpSoundIfEnabled()
         }
+        self.agentRouteUsageMonitor.onChange = { [weak self] state in
+            self?.agentRouteUsage = state
+        }
         self.voiceController.onStateChange = { [weak self] state, message in
             self?.voiceState = state
             self?.voiceMessage = message
@@ -118,6 +127,7 @@ final class AppModel: ObservableObject {
         refreshShellIntegrationStatus()
         watcher.start()
         progressOverlay.setEnabled(agentProgressOverlayEnabled)
+        agentRouteUsageMonitor.setEnabled(agentRouteUsageEnabled)
         registerHotKey()
         registerVoiceHotKey()
     }
@@ -211,6 +221,28 @@ final class AppModel: ObservableObject {
         agentProgressOverlayEnabled = enabled
         preferences.agentProgressOverlayEnabled = enabled
         progressOverlay.setEnabled(enabled)
+    }
+
+    func setAgentRouteUsageEnabled(_ enabled: Bool) {
+        agentRouteUsageEnabled = enabled
+        preferences.agentRouteUsageEnabled = enabled
+        agentRouteUsageMonitor.setEnabled(enabled)
+    }
+
+    func setAgentRouteMenuBarUsageEnabled(_ enabled: Bool) {
+        agentRouteMenuBarUsageEnabled = enabled
+        preferences.agentRouteMenuBarUsageEnabled = enabled
+    }
+
+    /// Refreshes when the popover opens; skipped if the last read is recent.
+    func refreshAgentRouteUsage(force: Bool = false) {
+        agentRouteUsageMonitor.refresh(force: force)
+    }
+
+    /// Items for the compact menu bar summary, or none when it is switched off.
+    var agentRouteMenuBarItems: [AgentRouteUsageSummaryItem] {
+        guard agentRouteUsageEnabled, agentRouteMenuBarUsageEnabled else { return [] }
+        return agentRouteUsage.snapshot?.summaryItems ?? []
     }
 
     func setAlertChimeEnabled(_ enabled: Bool) {

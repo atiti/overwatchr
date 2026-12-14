@@ -4,6 +4,8 @@ import OverwatchrCore
 
 enum AppPreferenceKey {
     static let agentProgressOverlayEnabled = "agentProgressOverlayEnabled"
+    static let agentRouteUsageEnabled = "agentRouteUsageEnabled"
+    static let agentRouteMenuBarUsageEnabled = "agentRouteMenuBarUsageEnabled"
     static let alertChimeEnabled = "alertChimeEnabled"
     static let jumpSoundEnabled = "jumpSoundEnabled"
     static let hotKeyConfiguration = "hotKeyConfiguration"
@@ -25,6 +27,21 @@ struct AppPreferences {
     var agentProgressOverlayEnabled: Bool {
         get { defaults.bool(forKey: AppPreferenceKey.agentProgressOverlayEnabled) }
         set { defaults.set(newValue, forKey: AppPreferenceKey.agentProgressOverlayEnabled) }
+    }
+
+    var agentRouteUsageEnabled: Bool {
+        get { defaults.bool(forKey: AppPreferenceKey.agentRouteUsageEnabled) }
+        set { defaults.set(newValue, forKey: AppPreferenceKey.agentRouteUsageEnabled) }
+    }
+
+    var agentRouteMenuBarUsageEnabled: Bool {
+        get {
+            if defaults.object(forKey: AppPreferenceKey.agentRouteMenuBarUsageEnabled) == nil {
+                return true
+            }
+            return defaults.bool(forKey: AppPreferenceKey.agentRouteMenuBarUsageEnabled)
+        }
+        set { defaults.set(newValue, forKey: AppPreferenceKey.agentRouteMenuBarUsageEnabled) }
     }
 
     var alertChimeEnabled: Bool {
