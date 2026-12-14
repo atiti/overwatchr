@@ -59,6 +59,7 @@ private struct StatusMenuView: View {
     @State private var showingSettings = false
     @State private var appSettingsExpanded = true
     @State private var voiceSettingsExpanded = false
+    @State private var agentRouteSettingsExpanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -79,12 +80,20 @@ private struct StatusMenuView: View {
         .frame(width: 380)
         .frame(height: showingSettings ? 620 : nil)
         .animation(.easeInOut(duration: 0.16), value: showingSettings)
+        .onAppear {
+            model.refreshAgentRouteUsage()
+        }
     }
 
     private var mainContent: some View {
         Group {
             header
             queueCard
+            if model.agentRouteUsageEnabled {
+                AgentRouteUsageCard(state: model.agentRouteUsage) {
+                    model.refreshAgentRouteUsage(force: true)
+                }
+            }
             footer
         }
     }
@@ -221,6 +230,15 @@ private struct StatusMenuView: View {
                     }
 
                     CollapsibleSettingsSection(
+                        title: "AgentRoute",
+                        subtitle: model.agentRouteUsageEnabled ? "Showing subscription usage" : "Optional subscription usage",
+                        systemImage: "gauge.with.dots.needle.67percent",
+                        isExpanded: $agentRouteSettingsExpanded
+                    ) {
+                        agentRouteSettingsRows
+                    }
+
+                    CollapsibleSettingsSection(
                         title: "Voice",
                         subtitle: model.voiceEnabled ? "Hold-to-talk is enabled" : "Optional dictation support",
                         systemImage: model.voiceEnabled ? "mic.fill" : "mic.slash.fill",
@@ -263,6 +281,43 @@ private struct StatusMenuView: View {
                 Text(AppVersion.displayString)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.46))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var agentRouteSettingsRows: some View {
+        SettingsRow(
+            title: "Subscription usage",
+            subtitle: "Show quota for every AgentRoute account. Refreshes every 5 minutes and when you open this panel."
+        ) {
+            Toggle("Subscription usage", isOn: Binding(
+                get: { model.agentRouteUsageEnabled },
+                set: { model.setAgentRouteUsageEnabled($0) }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+        }
+
+        SettingsRow(
+            title: "Menu bar summary",
+            subtitle: "Show each provider's active account next to the icon."
+        ) {
+            Toggle("Menu bar summary", isOn: Binding(
+                get: { model.agentRouteMenuBarUsageEnabled },
+                set: { model.setAgentRouteMenuBarUsageEnabled($0) }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .disabled(!model.agentRouteUsageEnabled)
+        }
+
+        if model.agentRouteUsageEnabled {
+            SettingsRow(
+                title: "AgentRoute CLI",
+                subtitle: model.agentRouteUsage.executablePath ?? "Not found. Install AgentRoute or set OVERWATCHR_AGENTROUTE_BIN."
+            ) {
+                ShellStatusBadge(installed: model.agentRouteUsage.executablePath != nil)
             }
         }
     }
@@ -885,6 +940,30 @@ private struct StatusItemLabel: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
+        let usageItems = model.agentRouteMenuBarItems
+        if usageItems.isEmpty {
+            iconLabel
+        } else {
+            HStack(spacing: 5) {
+                Image(nsImage: AgentRouteMenuBarImage.render(icon: BrandAssets.toolbarIconImage(), items: usageItems))
+                    .renderingMode(.template)
+                alertCountText
+            }
+            .help("overwatchr · \(AgentRouteMenuBarImage.accessibilityText(usageItems))")
+            .accessibilityLabel("overwatchr \(model.alertCount) active alerts, \(AgentRouteMenuBarImage.accessibilityText(usageItems))")
+        }
+    }
+
+    @ViewBuilder
+    private var alertCountText: some View {
+        if model.alertCount > 0 {
+            Text("\(model.alertCount)")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .monospacedDigit()
+        }
+    }
+
+    private var iconLabel: some View {
         HStack(spacing: 5) {
             if let image = BrandAssets.toolbarIconImage() {
                 Image(nsImage: image)
