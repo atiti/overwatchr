@@ -44,11 +44,11 @@ Overwatchr reads Codex assistant messages from the local session directory. The 
 
 ### AgentRoute subscription usage
 
-If you route agents through [AgentRoute](https://github.com/atiti/agent-router), open **Settings → AgentRoute → Subscription usage** to add a Subscriptions card to the popover. It lists every GPT and Claude account with one bar per quota window, how much is used, and when it resets. Accounts that hit their limit, use stale data, or need a fresh sign-in are marked.
+If you route agents through [AgentRoute](https://github.com/atiti/agent-router), open **Settings → AgentRoute → Subscription usage** to add a Subscriptions card to the popover. It lists GPT and Claude accounts and the configured Grok subscription, with quota windows, usage, and resets where AgentRoute provides them. Accounts that hit their routing limit, use stale data, or need a fresh sign-in are marked.
 
 **Menu bar summary**, on by default once usage is enabled, puts the active account of each provider next to the icon, for example `GPT 73%` and `Claude 78%`, each with a small bar. It uses the busiest window of that account.
 
-Overwatchr runs `agentroute account list --json` every five minutes and when you open the popover, if the last read is more than a minute old. It looks for `agentroute` on `PATH` and in `~/.agentroute/bin`; set `OVERWATCHR_AGENTROUTE_BIN` to use another location. The option is off by default.
+Overwatchr runs `agentroute account list --json` and `agentroute capacity status --json` every five minutes and when you open the popover, if the last read is more than a minute old. Grok usage may be unavailable when its bridge or quota telemetry is unavailable. API-billed backends are not shown as subscriptions. It looks for `agentroute` on `PATH` and in `~/.agentroute/bin`; set `OVERWATCHR_AGENTROUTE_BIN` to use another location. The option is off by default.
 
 ## Install
 

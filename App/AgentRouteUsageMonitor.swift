@@ -71,7 +71,7 @@ final class AgentRouteUsageMonitor {
         switch result {
         case .success(let snapshot):
             state.snapshot = snapshot
-            state.errorMessage = nil
+            state.errorMessage = snapshot.supplementalWarning
         case .failure(let error):
             state.errorMessage = error.localizedDescription
         }
