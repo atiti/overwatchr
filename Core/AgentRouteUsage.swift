@@ -30,7 +30,7 @@ public enum AgentRouteAccountState: Equatable, Sendable {
 
     public init(status: String) {
         switch status.lowercased() {
-        case "healthy", "live", "ok", "available": self = .live
+        case "healthy", "live", "ok", "available", "warning": self = .live
         case "exhausted", "budget_reached", "rate_limited": self = .exhausted
         case "recorded", "not probed", "cached": self = .stale
         default: self = .unavailable
@@ -78,7 +78,6 @@ public struct AgentRouteAccountUsage: Identifiable, Equatable, Sendable {
     }
 
     public var peakPercent: Double? {
-        if state == .exhausted { return max(bindingWindow?.usedPercent ?? 100, 100) }
         return bindingWindow?.usedPercent
     }
 
@@ -92,7 +91,7 @@ public struct AgentRouteAccountUsage: Identifiable, Equatable, Sendable {
         case .live:
             return nil
         case .exhausted:
-            return "Limit reached"
+            return "Routing limit reached"
         case .stale, .unavailable:
             let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
@@ -121,10 +120,12 @@ public struct AgentRouteUsageSummaryItem: Equatable, Sendable {
 public struct AgentRouteUsageSnapshot: Equatable, Sendable {
     public let accounts: [AgentRouteAccountUsage]
     public let fetchedAt: Date
+    public let supplementalWarning: String?
 
-    public init(accounts: [AgentRouteAccountUsage], fetchedAt: Date) {
+    public init(accounts: [AgentRouteAccountUsage], fetchedAt: Date, supplementalWarning: String? = nil) {
         self.accounts = accounts
         self.fetchedAt = fetchedAt
+        self.supplementalWarning = supplementalWarning
     }
 
     public var providers: [AgentRouteProviderUsage] {
@@ -215,6 +216,68 @@ public enum AgentRouteUsageParser {
             }
         }
         return AgentRouteUsageSnapshot(accounts: order.compactMap { accounts[$0] }, fetchedAt: fetchedAt)
+    }
+
+    /// Capacity includes API and local backends too. Only the explicitly
+    /// subscription-backed Grok backend belongs in this overview. GPT and
+    /// Claude retain their per-account windows from the account list.
+    public static func addingSubscriptionCapacity(_ data: Data, to snapshot: AgentRouteUsageSnapshot) throws -> AgentRouteUsageSnapshot {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = root["backends"] as? [[String: Any]] else {
+            throw AgentRouteUsageParserError.malformed
+        }
+        guard !snapshot.accounts.contains(where: { $0.provider.lowercased() == "grok" }),
+              let row = rows.first(where: { ($0["name"] as? String)?.lowercased() == "grok" }) else {
+            return snapshot
+        }
+        let detail = row["detail"] as? String ?? ""
+        let status = row["observed_status"] as? String ?? row["status"] as? String ?? "unknown"
+        let percent = number(row["used_percent"])
+        let available = row["ready"] as? Bool ?? true
+        let account = AgentRouteAccountUsage(
+            provider: "grok", name: "default", isDefault: true,
+            status: !available || percent == nil ? "unavailable" : status,
+            detail: !available ? (row["readiness_detail"] as? String ?? "Unavailable") :
+                (percent == nil && detail.isEmpty ? "Usage unavailable" : detail),
+            windows: [AgentRouteUsageWindow(label: "Subscription", usedPercent: percent, resetsAt: date(row["resets_at"]))]
+        )
+        return AgentRouteUsageSnapshot(accounts: snapshot.accounts + [account], fetchedAt: snapshot.fetchedAt)
+    }
+
+    /// A disabled capacity guard can omit usage even when the Grok subscription
+    /// bridge is active. Only accept an explicitly configured loopback endpoint.
+    public static func grokBridgeURL(_ data: Data) -> URL? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rows = root["backends"] as? [[String: Any]],
+              let row = rows.first(where: { ($0["name"] as? String) == "grok" }),
+              row["ready"] as? Bool == true,
+              let endpoint = row["endpoint"] as? String,
+              let url = URL(string: endpoint), url.scheme == "http",
+              let host = url.host?.lowercased(), ["127.0.0.1", "localhost"].contains(host),
+              url.user == nil, url.password == nil, url.port != nil else { return nil }
+        return URL(string: "http://\(host):\(url.port!)")
+    }
+
+    public static func isGrokSubscriptionBridge(_ health: Data) -> Bool {
+        guard let health = try? JSONSerialization.jsonObject(with: health) as? [String: Any] else { return false }
+        return health["provider"] as? String == "grok" && health["credential_mode"] as? String == "subscription"
+    }
+
+    public static func addingGrokBridgeUsage(health: Data, usage: Data, to snapshot: AgentRouteUsageSnapshot, now: Date = Date()) -> AgentRouteUsageSnapshot {
+        guard isGrokSubscriptionBridge(health),
+              let usage = try? JSONSerialization.jsonObject(with: usage) as? [String: Any],
+              usage["error"] == nil,
+              let percent = number(usage["used_percent"]), percent.isFinite, percent >= 0,
+              let observed = number(usage["observed_at"]), observed <= now.timeIntervalSince1970 + 60,
+              now.timeIntervalSince1970 - observed <= 120,
+              let index = snapshot.accounts.firstIndex(where: { $0.provider.lowercased() == "grok" }) else { return snapshot }
+        let previous = snapshot.accounts[index]
+        let updated = AgentRouteAccountUsage(provider: previous.provider, name: previous.name,
+            isDefault: previous.isDefault, status: "live", detail: "",
+            windows: [AgentRouteUsageWindow(label: "Subscription", usedPercent: percent, resetsAt: date(usage["resets_at"]))])
+        var accounts = snapshot.accounts
+        accounts[index] = updated
+        return AgentRouteUsageSnapshot(accounts: accounts, fetchedAt: snapshot.fetchedAt, supplementalWarning: snapshot.supplementalWarning)
     }
 
     static func windowLabel(_ raw: String?) -> String {
@@ -308,12 +371,33 @@ public struct AgentRouteUsageClient: Sendable {
     }
 
     public static let arguments = ["account", "list", "--json"]
+    public static let capacityArguments = ["capacity", "status", "--json"]
+    public static let backendArguments = ["backend", "list", "--json"]
 
     /// Blocking; call off the main thread. Live quota probes take several seconds.
     public func fetch(timeout: TimeInterval = 60, now: @escaping () -> Date = Date.init) throws -> AgentRouteUsageSnapshot {
+        let accounts = try AgentRouteUsageParser.parse(run(Self.arguments, timeout: timeout), fetchedAt: now())
+        do {
+            let capacity = try AgentRouteUsageParser.addingSubscriptionCapacity(run(Self.capacityArguments, timeout: timeout), to: accounts)
+            if let grok = capacity.accounts.first(where: { $0.provider.lowercased() == "grok" }), grok.peakPercent == nil,
+               let backendData = try? run(Self.backendArguments, timeout: timeout),
+               let base = AgentRouteUsageParser.grokBridgeURL(backendData),
+               let health = Self.readLoopback(base.appendingPathComponent("healthz")),
+               AgentRouteUsageParser.isGrokSubscriptionBridge(health),
+               let usage = Self.readLoopback(base.appendingPathComponent("usage")) {
+                return AgentRouteUsageParser.addingGrokBridgeUsage(health: health, usage: usage, to: capacity, now: now())
+            }
+            return capacity
+        } catch {
+            return AgentRouteUsageSnapshot(accounts: accounts.accounts, fetchedAt: accounts.fetchedAt,
+                                           supplementalWarning: "Grok usage could not be refreshed.")
+        }
+    }
+
+    private func run(_ arguments: [String], timeout: TimeInterval) throws -> Data {
         let process = Process()
         process.executableURL = executable
-        process.arguments = Self.arguments
+        process.arguments = arguments
         var environment = ProcessInfo.processInfo.environment
         environment["NO_COLOR"] = "1"
         environment["COLUMNS"] = "400"
@@ -335,7 +419,33 @@ public struct AgentRouteUsageClient: Sendable {
         guard process.terminationStatus == 0 else {
             throw AgentRouteUsageClientError.failed(process.terminationStatus)
         }
-        return try AgentRouteUsageParser.parse(data, fetchedAt: now())
+        return data
+    }
+
+    private static func readLoopback(_ url: URL) -> Data? {
+        let session = URLSession(configuration: .ephemeral, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        let done = DispatchSemaphore(value: 0)
+        let result = LoopbackResult()
+        let task = session.dataTask(with: request) { data, response, _ in
+            if let response = response as? HTTPURLResponse, response.statusCode == 200,
+               let data, data.count <= 65_536 { result.data = data }
+            done.signal()
+        }
+        task.resume()
+        guard done.wait(timeout: .now() + 11) == .success else { task.cancel(); return nil }
+        return result.data
+    }
+}
+
+private final class LoopbackResult: @unchecked Sendable { var data: Data? }
+
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 

@@ -214,7 +214,7 @@ private struct WindowUsageRow: View {
                 .truncationMode(.tail)
                 .frame(width: 104, alignment: .leading)
 
-            UsageBar(fraction: (window.usedPercent ?? (forceCritical ? 100 : 0)) / 100, level: level)
+            UsageBar(fraction: (window.usedPercent ?? 0) / 100, level: level)
                 .frame(height: 5)
 
             Text(AgentRouteUsageFormatter.percent(window.usedPercent))
